@@ -2,6 +2,7 @@
 #include "audio_service.h"
 #include "system_info.h"
 #include "assets.h"
+#include "settings.h"
 
 #include <esp_log.h>
 #include <esp_mn_iface.h>
@@ -98,6 +99,18 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
         models_ = models_list;
         ParseWakenetModelConfig();
     }
+
+#if CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_2_16
+    {
+        // Tigger: wake sensitivity chosen on the device (0..100, higher = more sensitive)
+        Settings settings("tigger", false);
+        int sens = settings.GetInt("wake_sens", -1);
+        if (sens >= 0 && sens <= 100) {
+            threshold_ = 0.5f - sens * 0.004f;
+            ESP_LOGI(TAG, "Wake sensitivity %d -> threshold %.2f", sens, threshold_);
+        }
+    }
+#endif
 
     if (models_ == nullptr || models_->num == -1) {
         ESP_LOGE(TAG, "Failed to initialize wakenet model");

@@ -319,6 +319,29 @@ private:
                 self->GetAudioCodec()->SetOutputVolume(v);
             }, this);
 
+        int wake_sens = 50;
+        {
+            Settings settings("tigger", false);
+            wake_sens = settings.GetInt("wake_sens", 50);
+        }
+        MakeSlider(settings_panel_, "Wake sensitivity", font, 0, 100, wake_sens,
+            [](lv_event_t* e) {
+                if (lv_event_get_code(e) != LV_EVENT_RELEASED) {
+                    return;
+                }
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                int v = lv_slider_get_value(lv_event_get_target_obj(e));
+                {
+                    Settings settings("tigger", true);
+                    settings.SetInt("wake_sens", v);
+                }
+                self->GetDisplay()->ShowNotification("Restarting to apply...");
+                Application::GetInstance().Schedule([]() {
+                    vTaskDelay(pdMS_TO_TICKS(1500));
+                    esp_restart();
+                });
+            }, this);
+
         lv_obj_t* row1 = MakeRow(settings_panel_);
         MakeButton(row1, wifi_off_ ? "Wi-Fi On" : "Wi-Fi Off", font, 0x2A3B4C,
             [](lv_event_t* e) {
