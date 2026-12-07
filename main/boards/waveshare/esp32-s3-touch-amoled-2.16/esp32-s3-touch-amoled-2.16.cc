@@ -152,6 +152,9 @@ private:
     i2c_master_bus_handle_t i2c_bus_;
     Pmic* pmic_ = nullptr;
     Button boot_button_;
+    Button key_button_;
+    bool screen_off_ = false;
+    int saved_volume_ = 70;
     CustomLcdDisplay* display_;
     CustomBacklight* backlight_;
     esp_io_expander_handle_t io_expander = NULL;
@@ -326,6 +329,16 @@ private:
         }
     }
 
+    void ToggleScreen() {
+        screen_off_ = !screen_off_;
+        if (screen_off_) {
+            CloseSettings();
+            backlight_->SetBrightness(0);
+        } else {
+            backlight_->RestoreBrightness();
+        }
+    }
+
     void ToggleWifi() {
         if (!wifi_off_) {
             wifi_off_ = true;
@@ -397,6 +410,29 @@ private:
     void InitializeButtons() {
         boot_button_.OnLongPress([this]() {
             ToggleSettings();
+        });
+
+        // KEY (GPIO18): click = settings, double click = mute, long press = screen off/on
+        key_button_.OnClick([this]() {
+            if (screen_off_) {
+                ToggleScreen();
+                return;
+            }
+            ToggleSettings();
+        });
+        key_button_.OnDoubleClick([this]() {
+            auto codec = GetAudioCodec();
+            if (codec->output_volume() > 0) {
+                saved_volume_ = codec->output_volume();
+                codec->SetOutputVolume(0);
+                GetDisplay()->ShowNotification("Muted");
+            } else {
+                codec->SetOutputVolume(saved_volume_ > 0 ? saved_volume_ : 70);
+                GetDisplay()->ShowNotification("Sound on");
+            }
+        });
+        key_button_.OnLongPress([this]() {
+            ToggleScreen();
         });
 
         boot_button_.OnClick([this]() {
@@ -505,7 +541,7 @@ private:
     }
 
 public:
-    WaveshareEsp32s3TouchAMOLED2inch16() : boot_button_(BOOT_BUTTON_GPIO) {
+    WaveshareEsp32s3TouchAMOLED2inch16() : boot_button_(BOOT_BUTTON_GPIO), key_button_(KEY_BUTTON_GPIO) {
         InitializePowerSaveTimer();
         InitializeCodecI2c();
 #if CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_75
