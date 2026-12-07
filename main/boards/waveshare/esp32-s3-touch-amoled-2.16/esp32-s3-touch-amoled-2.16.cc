@@ -269,6 +269,13 @@ private:
         lv_obj_add_flag(settings_hotspot_, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(settings_hotspot_, [](lv_event_t* e) {
             auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+            auto& app = Application::GetInstance();
+            auto state = app.GetDeviceState();
+            if (state == kDeviceStateSpeaking || state == kDeviceStateNotifying) {
+                // Long-press while Tigger is talking: stop talking
+                app.Schedule([]() { Application::GetInstance().AbortSpeaking(kAbortReasonNone); });
+                return;
+            }
             self->OpenSettings();
         }, LV_EVENT_LONG_PRESSED, this);
     }
@@ -412,6 +419,75 @@ private:
             CloseSettings();
         } else {
             OpenSettings();
+        }
+    }
+
+    // ---- Tigger: info card for search results / lists, shown via MCP ----
+    lv_obj_t* info_card_ = nullptr;
+    lv_timer_t* info_timer_ = nullptr;
+
+    void CloseInfoCard() {
+        DisplayLockGuard lock(display_);
+        if (info_timer_ != nullptr) {
+            lv_timer_delete(info_timer_);
+            info_timer_ = nullptr;
+        }
+        if (info_card_ != nullptr) {
+            lv_obj_delete_async(info_card_);
+            info_card_ = nullptr;
+        }
+    }
+
+    void ShowInfoCard(const std::string& title, const std::string& body, int seconds) {
+        CloseInfoCard();
+        DisplayLockGuard lock(display_);
+        power_save_timer_->WakeUp();
+        const lv_font_t* font = SettingsFont();
+
+        info_card_ = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(info_card_, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_style_bg_color(info_card_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(info_card_, LV_OPA_90, 0);
+        lv_obj_set_style_border_width(info_card_, 0, 0);
+        lv_obj_set_style_radius(info_card_, 0, 0);
+        lv_obj_set_style_pad_hor(info_card_, 52, 0);
+        lv_obj_set_style_pad_top(info_card_, 56, 0);
+        lv_obj_set_style_pad_bottom(info_card_, 48, 0);
+        lv_obj_set_style_pad_row(info_card_, 14, 0);
+        lv_obj_set_flex_flow(info_card_, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_scroll_dir(info_card_, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(info_card_, LV_SCROLLBAR_MODE_AUTO);
+        lv_obj_add_event_cb(info_card_, [](lv_event_t* e) {
+            auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+            self->CloseInfoCard();
+        }, LV_EVENT_SHORT_CLICKED, this);
+
+        if (!title.empty()) {
+            lv_obj_t* t = lv_label_create(info_card_);
+            lv_label_set_text(t, title.c_str());
+            lv_obj_set_width(t, LV_PCT(100));
+            lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+            lv_obj_set_style_text_font(t, font, 0);
+            lv_obj_set_style_text_color(t, lv_color_hex(0xF5C542), 0);
+        }
+        lv_obj_t* b = lv_label_create(info_card_);
+        lv_label_set_text(b, body.c_str());
+        lv_obj_set_width(b, LV_PCT(100));
+        lv_label_set_long_mode(b, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_font(b, font, 0);
+        lv_obj_set_style_text_color(b, lv_color_hex(0xE8F6FF), 0);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+        if (seconds > 0) {
+            info_timer_ = lv_timer_create([](lv_timer_t* t) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_timer_get_user_data(t));
+                self->info_timer_ = nullptr;  // one-shot: LVGL deletes it after this run
+                if (self->info_card_ != nullptr) {
+                    lv_obj_delete_async(self->info_card_);
+                    self->info_card_ = nullptr;
+                }
+            }, seconds * 1000, this);
+            lv_timer_set_repeat_count(info_timer_, 1);
         }
     }
 
@@ -627,6 +703,26 @@ private:
     // 初始化工具
     void InitializeTools() {
         auto &mcp_server = McpServer::GetInstance();
+        mcp_server.AddTool("self.screen.show_info",
+            "Show a text card on the device screen, on top of the face. Use it whenever the answer "
+            "has details worth reading: search or web results, prices, lists, steps, comparisons, "
+            "translations or vocabulary. Keep it short: a title and up to about 8 short lines; "
+            "use '- ' bullets and line breaks. Write in the user's language. Speak a brief summary "
+            "out loud as usual; the card holds the details. The user taps the card to close it.\n"
+            "Args:\n  title: short heading\n  content: the text to show (newlines allowed)\n"
+            "  seconds: how long to keep it on screen (0 = until tapped)",
+            PropertyList({
+                Property("title", kPropertyTypeString, std::string("")),
+                Property("content", kPropertyTypeString),
+                Property("seconds", kPropertyTypeInteger, 45, 0, 600),
+            }),
+            [this](const PropertyList& properties) -> ReturnValue {
+                auto title = properties["title"].value<std::string>();
+                auto content = properties["content"].value<std::string>();
+                int seconds = properties["seconds"].value<int>();
+                ShowInfoCard(title, content, seconds);
+                return true;
+            });
         mcp_server.AddTool("self.system.reconfigure_wifi",
             "End this conversation and enter WiFi configuration mode.\n"
             "**CAUTION** You must ask the user to confirm this action.",
