@@ -20,6 +20,9 @@
 #include "settings.h"
 
 #include <esp_lcd_touch_cst9217.h>
+#include <esp_wifi.h>
+#include <esp_system.h>
+#include "lvgl_theme.h"
 #include <esp_lvgl_port.h>
 #include <lvgl.h>
 
@@ -154,6 +157,191 @@ private:
     esp_io_expander_handle_t io_expander = NULL;
     PowerSaveTimer* power_save_timer_;
 
+    // ---- Tigger: on-device settings panel (long-press screen or BOOT) ----
+    lv_obj_t* settings_hotspot_ = nullptr;
+    lv_obj_t* settings_panel_ = nullptr;
+    lv_obj_t* wifi_btn_label_ = nullptr;
+    bool wifi_off_ = false;
+
+    const lv_font_t* SettingsFont() {
+        auto theme = static_cast<LvglTheme*>(display_->GetTheme());
+        if (theme != nullptr && theme->text_font() != nullptr) {
+            return theme->text_font()->font();
+        }
+        return LV_FONT_DEFAULT;
+    }
+
+    static lv_obj_t* MakeRow(lv_obj_t* parent) {
+        lv_obj_t* row = lv_obj_create(parent);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(row, 12, 0);
+        return row;
+    }
+
+    static lv_obj_t* MakeButton(lv_obj_t* parent, const char* text, const lv_font_t* font,
+                                uint32_t color, lv_event_cb_t cb, void* user,
+                                lv_obj_t** label_out = nullptr) {
+        lv_obj_t* btn = lv_button_create(parent);
+        lv_obj_set_height(btn, 58);
+        lv_obj_set_flex_grow(btn, 1);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(color), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(btn, 18, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_t* lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, text);
+        lv_obj_set_style_text_font(lbl, font, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+        lv_obj_center(lbl);
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user);
+        if (label_out != nullptr) {
+            *label_out = lbl;
+        }
+        return btn;
+    }
+
+    static lv_obj_t* MakeSlider(lv_obj_t* parent, const char* title, const lv_font_t* font,
+                                int min, int max, int value, lv_event_cb_t cb, void* user) {
+        lv_obj_t* lbl = lv_label_create(parent);
+        lv_label_set_text(lbl, title);
+        lv_obj_set_style_text_font(lbl, font, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0xBBBBBB), 0);
+        lv_obj_t* slider = lv_slider_create(parent);
+        lv_obj_set_width(slider, LV_PCT(100));
+        lv_obj_set_height(slider, 20);
+        lv_slider_set_range(slider, min, max);
+        lv_slider_set_value(slider, value, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(slider, lv_color_hex(0x333333), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(slider, lv_color_hex(0x5EC8F5), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(slider, lv_color_hex(0xF5C542), LV_PART_KNOB);
+        lv_obj_set_style_pad_all(slider, 8, LV_PART_KNOB);
+        lv_obj_set_ext_click_area(slider, 24);
+        lv_obj_add_event_cb(slider, cb, LV_EVENT_VALUE_CHANGED, user);
+        lv_obj_add_event_cb(slider, cb, LV_EVENT_RELEASED, user);
+        return slider;
+    }
+
+    void InitializeSettingsUi() {
+        DisplayLockGuard lock(display_);
+        // Invisible full-screen catcher on the top layer: long-press opens settings
+        settings_hotspot_ = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(settings_hotspot_);
+        lv_obj_set_size(settings_hotspot_, LV_PCT(100), LV_PCT(100));
+        lv_obj_add_flag(settings_hotspot_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(settings_hotspot_, [](lv_event_t* e) {
+            auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+            self->OpenSettings();
+        }, LV_EVENT_LONG_PRESSED, this);
+    }
+
+    void OpenSettings() {
+        DisplayLockGuard lock(display_);
+        if (settings_panel_ != nullptr) {
+            return;
+        }
+        power_save_timer_->WakeUp();
+        const lv_font_t* font = SettingsFont();
+
+        settings_panel_ = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(settings_panel_, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_style_bg_color(settings_panel_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(settings_panel_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(settings_panel_, 0, 0);
+        lv_obj_set_style_radius(settings_panel_, 0, 0);
+        lv_obj_set_style_pad_hor(settings_panel_, 60, 0);
+        lv_obj_set_style_pad_top(settings_panel_, 44, 0);
+        lv_obj_set_style_pad_bottom(settings_panel_, 36, 0);
+        lv_obj_set_style_pad_row(settings_panel_, 12, 0);
+        lv_obj_set_flex_flow(settings_panel_, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_scroll_dir(settings_panel_, LV_DIR_VER);
+
+        MakeSlider(settings_panel_, "Brightness", font, 10, 100, backlight_->brightness(),
+            [](lv_event_t* e) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                int v = lv_slider_get_value(lv_event_get_target_obj(e));
+                bool done = lv_event_get_code(e) == LV_EVENT_RELEASED;
+                self->backlight_->SetBrightness(v, done);
+            }, this);
+
+        MakeSlider(settings_panel_, "Volume", font, 0, 100, GetAudioCodec()->output_volume(),
+            [](lv_event_t* e) {
+                if (lv_event_get_code(e) != LV_EVENT_RELEASED) {
+                    return;
+                }
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                int v = lv_slider_get_value(lv_event_get_target_obj(e));
+                self->GetAudioCodec()->SetOutputVolume(v);
+            }, this);
+
+        lv_obj_t* row1 = MakeRow(settings_panel_);
+        MakeButton(row1, wifi_off_ ? "Wi-Fi On" : "Wi-Fi Off", font, 0x2A3B4C,
+            [](lv_event_t* e) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                self->ToggleWifi();
+            }, this, &wifi_btn_label_);
+        MakeButton(row1, "Wi-Fi Setup", font, 0x2A3B4C,
+            [](lv_event_t* e) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                self->CloseSettings();
+                Application::GetInstance().Schedule([self]() { self->EnterWifiConfigMode(); });
+            }, this);
+
+        lv_obj_t* row2 = MakeRow(settings_panel_);
+        MakeButton(row2, "Restart", font, 0x4C3A1E,
+            [](lv_event_t* e) {
+                (void)e;
+                Application::GetInstance().Schedule([]() { esp_restart(); });
+            }, this);
+        MakeButton(row2, "Power Off", font, 0x5A1E28,
+            [](lv_event_t* e) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                Application::GetInstance().Schedule([self]() { self->pmic_->PowerOff(); });
+            }, this);
+
+        lv_obj_t* row3 = MakeRow(settings_panel_);
+        MakeButton(row3, "Close", font, 0x333333,
+            [](lv_event_t* e) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                self->CloseSettings();
+            }, this);
+    }
+
+    void CloseSettings() {
+        DisplayLockGuard lock(display_);
+        if (settings_panel_ == nullptr) {
+            return;
+        }
+        lv_obj_delete_async(settings_panel_);
+        settings_panel_ = nullptr;
+        wifi_btn_label_ = nullptr;
+    }
+
+    void ToggleSettings() {
+        if (settings_panel_ != nullptr) {
+            CloseSettings();
+        } else {
+            OpenSettings();
+        }
+    }
+
+    void ToggleWifi() {
+        if (!wifi_off_) {
+            wifi_off_ = true;
+            if (wifi_btn_label_ != nullptr) {
+                lv_label_set_text(wifi_btn_label_, "Wi-Fi On");
+            }
+            Application::GetInstance().Schedule([]() {
+                esp_wifi_disconnect();
+                esp_wifi_stop();
+            });
+        } else {
+            // Turning Wi-Fi back on: a clean restart reconnects reliably
+            Application::GetInstance().Schedule([]() { esp_restart(); });
+        }
+    }
+
     void InitializePowerSaveTimer() {
         power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
         power_save_timer_->OnEnterSleepMode([this]() {
@@ -207,6 +395,10 @@ private:
     }
 
     void InitializeButtons() {
+        boot_button_.OnLongPress([this]() {
+            ToggleSettings();
+        });
+
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
@@ -323,6 +515,7 @@ public:
         InitializeSpi();
         InitializeDisplay();
         InitializeTouch();
+        InitializeSettingsUi();
         InitializeButtons();
         InitializeTools();
     }
