@@ -117,8 +117,10 @@ public:
         SpiLcdDisplay::SetupUI();
 
         DisplayLockGuard lock(this);
-        lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES*  0.1, 0);
-        lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES*  0.1, 0);
+        // Tigger: keep Wi-Fi / battery icons clear of the rounded screen corners
+        lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.17, 0);
+        lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.17, 0);
+        lv_obj_set_style_pad_top(status_bar_, LV_VER_RES * 0.035, 0);
         lv_display_add_event_cb(display_, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
     }
 };
