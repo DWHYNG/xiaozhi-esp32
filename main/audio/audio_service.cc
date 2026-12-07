@@ -879,3 +879,9 @@ bool AudioService::InitializeAudioEngine() {
     audio_engine_->EnableDeviceAec(device_aec_enabled_);
     return true;
 }
+
+void AudioService::SetWakeWordThreshold(float threshold) {
+    if (audio_engine_initialized_ && audio_engine_) {
+        audio_engine_->SetWakeWordThreshold(threshold);
+    }
+}

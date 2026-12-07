@@ -628,3 +628,9 @@ bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus) {
     wake_word_opus_.pop_front();
     return !opus.empty();
 }
+
+void AfeAudioEngine::SetWakeWordThreshold(float threshold) {
+    if (custom_wake_word_) {
+        custom_wake_word_->SetThreshold(threshold);
+    }
+}

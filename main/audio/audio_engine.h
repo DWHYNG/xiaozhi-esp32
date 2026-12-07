@@ -35,6 +35,8 @@ public:
     virtual void EncodeWakeWordData() = 0;
     virtual bool GetWakeWordOpus(std::vector<uint8_t>& opus) = 0;
     virtual const std::string& GetLastDetectedWakeWord() const = 0;
+    // Optional: adjust the custom wake-word detection threshold at runtime
+    virtual void SetWakeWordThreshold(float threshold) { (void)threshold; }
 };
 
 #endif

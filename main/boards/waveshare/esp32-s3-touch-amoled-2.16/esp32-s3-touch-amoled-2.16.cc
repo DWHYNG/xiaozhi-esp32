@@ -169,6 +169,7 @@ private:
     lv_obj_t* settings_hotspot_ = nullptr;
     lv_obj_t* settings_panel_ = nullptr;
     lv_obj_t* wifi_btn_label_ = nullptr;
+    lv_obj_t* wake_sens_label_ = nullptr;
     bool wifi_off_ = false;
     esp_lcd_touch_handle_t touch_ = nullptr;
     int touch_mode_ = 3;  // bit2=swap_xy, bit1=mirror_x, bit0=mirror_y (factory: 0,1,1)
@@ -319,28 +320,38 @@ private:
                 self->GetAudioCodec()->SetOutputVolume(v);
             }, this);
 
-        int wake_sens = 50;
+        // Wake sensitivity: 0..100, higher = easier to wake. threshold = 0.5 - sens * 0.004
+        // Default 69 ~= threshold 0.225 (the value in the Tigger assets)
+        int wake_sens = 69;
         {
             Settings settings("tigger", false);
-            wake_sens = settings.GetInt("wake_sens", 50);
+            wake_sens = settings.GetInt("wake_sens", 69);
         }
-        MakeSlider(settings_panel_, "Wake sensitivity", font, 0, 100, wake_sens,
+        wake_sens_label_ = nullptr;
+        lv_obj_t* ws = MakeSlider(settings_panel_, "Wake sensitivity", font, 0, 100, wake_sens,
             [](lv_event_t* e) {
+                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
+                int v = lv_slider_get_value(lv_event_get_target_obj(e));
+                if (self->wake_sens_label_ != nullptr) {
+                    lv_label_set_text_fmt(self->wake_sens_label_, "Wake sensitivity  %d", v);
+                }
                 if (lv_event_get_code(e) != LV_EVENT_RELEASED) {
                     return;
                 }
-                auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
-                int v = lv_slider_get_value(lv_event_get_target_obj(e));
                 {
                     Settings settings("tigger", true);
                     settings.SetInt("wake_sens", v);
                 }
-                self->GetDisplay()->ShowNotification("Restarting to apply...");
-                Application::GetInstance().Schedule([]() {
-                    vTaskDelay(pdMS_TO_TICKS(1500));
-                    esp_restart();
+                float th = 0.5f - v * 0.004f;
+                Application::GetInstance().Schedule([th]() {
+                    Application::GetInstance().GetAudioService().SetWakeWordThreshold(th);
                 });
             }, this);
+        // MakeSlider creates the title label right before the slider
+        wake_sens_label_ = lv_obj_get_sibling(ws, -1);
+        if (wake_sens_label_ != nullptr) {
+            lv_label_set_text_fmt(wake_sens_label_, "Wake sensitivity  %d", wake_sens);
+        }
 
         lv_obj_t* row1 = MakeRow(settings_panel_);
         MakeButton(row1, wifi_off_ ? "Wi-Fi On" : "Wi-Fi Off", font, 0x2A3B4C,
@@ -423,6 +434,7 @@ private:
         lv_obj_delete_async(settings_panel_);
         settings_panel_ = nullptr;
         wifi_btn_label_ = nullptr;
+        wake_sens_label_ = nullptr;
         if (touch_timer_ != nullptr) {
             lv_timer_delete(touch_timer_);
             touch_timer_ = nullptr;

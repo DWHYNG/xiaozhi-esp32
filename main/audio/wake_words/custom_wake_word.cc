@@ -321,3 +321,11 @@ bool CustomWakeWord::GetWakeWordOpus(std::vector<uint8_t>& opus) {
     wake_word_opus_.pop_front();
     return !opus.empty();
 }
+
+void CustomWakeWord::SetThreshold(float threshold) {
+    threshold_ = threshold;
+    if (multinet_ != nullptr && multinet_model_data_ != nullptr) {
+        multinet_->set_det_threshold(multinet_model_data_, threshold_);
+        ESP_LOGI(TAG, "Wake threshold set to %.3f", threshold_);
+    }
+}
