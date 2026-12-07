@@ -123,7 +123,12 @@ public:
         // Tigger: keep Wi-Fi / battery icons clear of the rounded screen corners
         lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.17, 0);
         lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.17, 0);
-        lv_obj_set_style_pad_top(status_bar_, LV_VER_RES * 0.035, 0);
+        lv_obj_set_style_pad_top(status_bar_, LV_VER_RES * 0.05, 0);
+        if (top_bar_ != nullptr) {
+            lv_obj_set_style_pad_left(top_bar_, LV_HOR_RES * 0.18, 0);
+            lv_obj_set_style_pad_right(top_bar_, LV_HOR_RES * 0.18, 0);
+            lv_obj_set_style_pad_top(top_bar_, LV_VER_RES * 0.05, 0);
+        }
         lv_display_add_event_cb(display_, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
     }
 };
@@ -165,6 +170,34 @@ private:
     lv_obj_t* settings_panel_ = nullptr;
     lv_obj_t* wifi_btn_label_ = nullptr;
     bool wifi_off_ = false;
+    esp_lcd_touch_handle_t touch_ = nullptr;
+    int touch_mode_ = 3;  // bit2=swap_xy, bit1=mirror_x, bit0=mirror_y (factory: 0,1,1)
+    lv_obj_t* touch_dot_ = nullptr;
+    lv_obj_t* touch_info_ = nullptr;
+    lv_timer_t* touch_timer_ = nullptr;
+
+    void ApplyTouchMode() {
+        if (touch_ == nullptr) {
+            return;
+        }
+        esp_lcd_touch_set_swap_xy(touch_, (touch_mode_ & 4) != 0);
+        esp_lcd_touch_set_mirror_x(touch_, (touch_mode_ & 2) != 0);
+        esp_lcd_touch_set_mirror_y(touch_, (touch_mode_ & 1) != 0);
+    }
+
+    void NextTouchMode() {
+        touch_mode_ = (touch_mode_ + 1) % 8;
+        ApplyTouchMode();
+        Settings settings("tigger", true);
+        settings.SetInt("touch_mode", touch_mode_);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "Touch mode %d", touch_mode_);
+        GetDisplay()->ShowNotification(buf);
+        DisplayLockGuard lock(display_);
+        if (touch_info_ != nullptr) {
+            lv_label_set_text_fmt(touch_info_, "mode %d", touch_mode_);
+        }
+    }
 
     const lv_font_t* SettingsFont() {
         auto theme = static_cast<LvglTheme*>(display_->GetTheme());
@@ -185,7 +218,8 @@ private:
 
     static lv_obj_t* MakeButton(lv_obj_t* parent, const char* text, const lv_font_t* font,
                                 uint32_t color, lv_event_cb_t cb, void* user,
-                                lv_obj_t** label_out = nullptr) {
+                                lv_obj_t** label_out = nullptr,
+                                lv_event_code_t trigger = LV_EVENT_CLICKED) {
         lv_obj_t* btn = lv_button_create(parent);
         lv_obj_set_height(btn, 58);
         lv_obj_set_flex_grow(btn, 1);
@@ -198,7 +232,7 @@ private:
         lv_obj_set_style_text_font(lbl, font, 0);
         lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
         lv_obj_center(lbl);
-        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user);
+        lv_obj_add_event_cb(btn, cb, trigger, user);
         if (label_out != nullptr) {
             *label_out = lbl;
         }
@@ -283,25 +317,25 @@ private:
             [](lv_event_t* e) {
                 auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
                 self->ToggleWifi();
-            }, this, &wifi_btn_label_);
+            }, this, &wifi_btn_label_, LV_EVENT_LONG_PRESSED);
         MakeButton(row1, "Wi-Fi Setup", font, 0x2A3B4C,
             [](lv_event_t* e) {
                 auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
                 self->CloseSettings();
                 Application::GetInstance().Schedule([self]() { self->EnterWifiConfigMode(); });
-            }, this);
+            }, this, nullptr, LV_EVENT_LONG_PRESSED);
 
         lv_obj_t* row2 = MakeRow(settings_panel_);
         MakeButton(row2, "Restart", font, 0x4C3A1E,
             [](lv_event_t* e) {
                 (void)e;
                 Application::GetInstance().Schedule([]() { esp_restart(); });
-            }, this);
+            }, this, nullptr, LV_EVENT_LONG_PRESSED);
         MakeButton(row2, "Power Off", font, 0x5A1E28,
             [](lv_event_t* e) {
                 auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
                 Application::GetInstance().Schedule([self]() { self->pmic_->PowerOff(); });
-            }, this);
+            }, this, nullptr, LV_EVENT_LONG_PRESSED);
 
         lv_obj_t* row3 = MakeRow(settings_panel_);
         MakeButton(row3, "Close", font, 0x333333,
@@ -309,6 +343,46 @@ private:
                 auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_event_get_user_data(e));
                 self->CloseSettings();
             }, this);
+
+        lv_obj_t* hint = lv_label_create(settings_panel_);
+        lv_label_set_text(hint, "Hold Wi-Fi / Restart / Power to activate");
+        lv_obj_set_style_text_font(hint, font, 0);
+        lv_obj_set_style_text_color(hint, lv_color_hex(0x888888), 0);
+        lv_obj_set_width(hint, LV_PCT(100));
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+
+        // Touch check: a dot follows the finger, so a wrong touch orientation is visible
+        touch_info_ = lv_label_create(lv_layer_top());
+        lv_label_set_text_fmt(touch_info_, "mode %d", touch_mode_);
+        lv_obj_set_style_text_font(touch_info_, font, 0);
+        lv_obj_set_style_text_color(touch_info_, lv_color_hex(0x666666), 0);
+        lv_obj_align(touch_info_, LV_ALIGN_BOTTOM_MID, 0, -8);
+
+        touch_dot_ = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(touch_dot_);
+        lv_obj_set_size(touch_dot_, 28, 28);
+        lv_obj_set_style_radius(touch_dot_, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(touch_dot_, lv_color_hex(0xFF4060), 0);
+        lv_obj_set_style_bg_opa(touch_dot_, LV_OPA_80, 0);
+        lv_obj_remove_flag(touch_dot_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(touch_dot_, LV_OBJ_FLAG_HIDDEN);
+
+        touch_timer_ = lv_timer_create([](lv_timer_t* t) {
+            auto self = static_cast<WaveshareEsp32s3TouchAMOLED2inch16*>(lv_timer_get_user_data(t));
+            lv_indev_t* indev = lv_indev_get_next(nullptr);
+            while (indev != nullptr && lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) {
+                indev = lv_indev_get_next(indev);
+            }
+            if (indev == nullptr || self->touch_dot_ == nullptr) {
+                return;
+            }
+            if (lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED) {
+                lv_point_t p;
+                lv_indev_get_point(indev, &p);
+                lv_obj_set_pos(self->touch_dot_, p.x - 14, p.y - 14);
+                lv_obj_remove_flag(self->touch_dot_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }, 40, this);
     }
 
     void CloseSettings() {
@@ -319,6 +393,18 @@ private:
         lv_obj_delete_async(settings_panel_);
         settings_panel_ = nullptr;
         wifi_btn_label_ = nullptr;
+        if (touch_timer_ != nullptr) {
+            lv_timer_delete(touch_timer_);
+            touch_timer_ = nullptr;
+        }
+        if (touch_dot_ != nullptr) {
+            lv_obj_delete_async(touch_dot_);
+            touch_dot_ = nullptr;
+        }
+        if (touch_info_ != nullptr) {
+            lv_obj_delete_async(touch_info_);
+            touch_info_ = nullptr;
+        }
     }
 
     void ToggleSettings() {
@@ -421,6 +507,10 @@ private:
             ToggleSettings();
         });
         key_button_.OnDoubleClick([this]() {
+            if (settings_panel_ != nullptr) {
+                NextTouchMode();
+                return;
+            }
             auto codec = GetAudioCodec();
             if (codec->output_volume() > 0) {
                 saved_volume_ = codec->output_volume();
@@ -520,6 +610,12 @@ private:
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(i2c_bus_, &tp_io_config, &tp_io_handle));
         ESP_LOGI(TAG, "Initialize touch controller");
         ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst9217(tp_io_handle, &tp_cfg, &tp));
+        touch_ = tp;
+        {
+            Settings settings("tigger", false);
+            touch_mode_ = settings.GetInt("touch_mode", 3) & 7;
+        }
+        ApplyTouchMode();
         const lvgl_port_touch_cfg_t touch_cfg = {
             .disp = lv_display_get_default(),
             .handle = tp,
